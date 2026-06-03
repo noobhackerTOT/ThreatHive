@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ThreatHive — 威胁狩猎平台</title>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script src="https://unpkg.com/echarts@5/dist/echarts.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/element-plus/dist/index.css">
+<script src="https://unpkg.com/element-plus"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0d1117;color:#c9d1d9;font-family:Consolas,monospace;overflow-x:hidden}
+.header{background:#161b22;border-bottom:1px solid #30363d;padding:12px 24px;display:flex;align-items:center;justify-content:space-between}
+.header h1{font-size:18px;color:#58a6ff}
+.header .status{font-size:12px;padding:4px 10px;border-radius:12px}
+.status-live{background:#1a3a1a;color:#3fb950;border:1px solid #3fb950}
+.status-dead{background:#3a1a1a;color:#f85149;border:1px solid #f85149}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px}
+.full{grid-column:1/-1}
+.card{background:#161b22;border:1px solid #30363d;border-radius:6px;padding:16px;min-height:200px}
+.card h2{font-size:13px;color:#8b949e;text-transform:uppercase;letter-spacing:1px;margin-bottom:12px;border-bottom:1px solid #21262d;padding-bottom:8px}
+.stats-row{display:flex;gap:12px;flex-wrap:wrap}
+.stat-box{flex:1;min-width:140px;background:#0d1117;border:1px solid #21262d;border-radius:4px;padding:12px;text-align:center}
+.stat-box .num{font-size:28px;font-weight:bold}
+.stat-box .lbl{font-size:11px;color:#8b949e;margin-top:4px}
+.c-red{color:#f85149}.c-green{color:#3fb950}.c-yellow{color:#d2991d}.c-blue{color:#58a6ff}
+.timeline{max-height:400px;overflow-y:auto;font-size:12px}
+.timeline-item{padding:6px 8px;border-bottom:1px solid #21262d;display:flex;gap:8px;align-items:flex-start}
+.timeline-item:hover{background:#1c2128}
+.timeline-item .ts{color:#8b949e;white-space:nowrap;min-width:70px}
+.timeline-item .ip{color:#58a6ff;min-width:110px}
+.timeline-item .proto{padding:0 6px;border-radius:3px;font-size:10px;font-weight:bold;min-width:50px;text-align:center}
+.ssh{background:#1a3a1a;color:#3fb950}
+.http{background:#1a2a3a;color:#58a6ff}
+.mysql{background:#3a2a1a;color:#d2991d}
+.redis{background:#3a1a2a;color:#f778ba}
+.timeline-item .action{color:#c9d1d9}
+.alert-item{padding:8px 12px;margin:4px 0;border-radius:4px;font-size:12px;border-left:3px solid}
+.alert-critical{background:#3a1010;border-color:#f85149}
+.alert-high{background:#3a2010;border-color:#d2991d}
+.alert-medium{background:#1a2a10;border-color:#3fb950}
+.alert-low{background:#161b22;border-color:#8b949e}
+.alert-item .rule{font-weight:bold}
+.alert-item .desc{color:#8b949e;margin-top:2px}
+#map{height:380px}
+.chart{width:100%;height:300px}
+::-webkit-scrollbar{width:6px}::-webkit-scrollbar-track{background:#0d1117}
+::-webkit-scrollbar-thumb{background:#30363d;border-radius:3px}
+.pulse{animation:pulse 2s infinite}@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.5}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="header">
+    <h1>ThreatHive — 威胁狩猎平台</h1>
+    <div style="display:flex;gap:16px;align-items:center">
+      <span style="font-size:12px;color:#8b949e">WebSocket: {{ wsConnected ? 'Online' : 'Offline' }}</span>
+      <span :class="['status', apiLive ? 'status-live' : 'status-dead']">
+        {{ apiLive ? 'API LIVE' : 'API DOWN' }}
+      </span>
+    </div>
+  </div>
+
+  <!-- Stats -->
+  <div class="grid">
+    <div class="card full">
+      <h2>Dashboard Overview</h2>
+      <div class="stats-row">
+        <div class="stat-box"><div class="num c-red">{{ stats.total_attacks }}</div><div class="lbl">Total Attacks</div></div>
+        <div class="stat-box"><div class="num c-blue">{{ stats.http || 0 }}</div><div class="lbl">HTTP</div></div>
+        <div class="stat-box"><div class="num c-green">{{ stats.ssh || 0 }}</div><div class="lbl">SSH</div></div>
+        <div class="stat-box"><div class="num c-yellow">{{ stats.mysql || 0 }}</div><div class="lbl">MySQL</div></div>
+        <div class="stat-box"><div class="num" style="color:#f778ba">{{ stats.redis || 0 }}</div><div class="lbl">Redis</div></div>
+        <div class="stat-box"><div class="num c-red">{{ alerts.length }}</div><div class="lbl">Alerts</div></div>
+      </div>
+    </div>
+
+    <!-- Attack Map -->
+    <div class="card">
+      <h2>Real-time Attack Map <span class="pulse" style="color:#3fb950;font-size:10px">LIVE</span></h2>
+      <div id="map"></div>
+    </div>
+
+    <!-- Protocol Distribution -->
+    <div class="card">
+      <h2>Attack Distribution</h2>
+      <div id="pie" class="chart"></div>
+    </div>
+
+    <!-- Attack Timeline -->
+    <div class="card">
+      <h2>Attack Timeline <span class="pulse" style="color:#3fb950;font-size:10px">LIVE</span></h2>
+      <div class="timeline" ref="timelineRef">
+        <div class="timeline-item" v-for="e in timeline" :key="e.id">
+          <span class="ts">{{ formatTime(e.timestamp) }}</span>
+          <span class="ip">{{ e.attacker_ip }}</span>
+          <span :class="['proto', e.protocol]">{{ e.protocol.toUpperCase() }}</span>
+          <span class="action">{{ e.action }}</span>
+        </div>
+        <div v-if="timeline.length===0" style="text-align:center;color:#8b949e;padding:40px">
+          Waiting for attacks...
+        </div>
+      </div>
+    </div>
+
+    <!-- Honeypot Status -->
+    <div class="card">
+      <h2>Honeypot Status</h2>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div v-for="hp in honeypots" :key="hp.name" style="display:flex;justify-content:space-between;padding:8px 12px;background:#0d1117;border-radius:4px">
+          <span>{{ hp.name }}</span>
+          <span :style="{color: hp.up ? '#3fb950' : '#f85149'}">{{ hp.up ? 'Running' : 'Down' }}</span>
+          <span style="color:#8b949e">:{{ hp.port }}</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Alerts -->
+    <div class="card full">
+      <h2>Security Alerts</h2>
+      <div class="alert-item" :class="'alert-'+a.severity" v-for="a in alerts" :key="a.id || a.rule_name">
+        <div class="rule">[{{ a.severity.toUpperCase() }}] {{ a.rule_name }}</div>
+        <div class="desc">{{ a.description }}</div>
+      </div>
+      <div v-if="alerts.length===0" style="text-align:center;color:#8b949e;padding:20px">
+        No alerts — system nominal
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, reactive, onMounted, nextTick, watch, computed } = Vue
+
+createApp({
+  setup() {
+    const apiBase = 'http://localhost:8000'
+    const wsConnected = ref(false)
+    const apiLive = ref(false)
+    const stats = reactive({ total_attacks: 0, http: 0, ssh: 0, mysql: 0, redis: 0 })
+    const timeline = ref([])
+    const alerts = ref([])
+    const honeypots = reactive([
+      { name: 'SSH', port: 2222, up: false },
+      { name: 'HTTP', port: 8080, up: false },
+      { name: 'MySQL', port: 3306, up: false },
+      { name: 'Redis', port: 6380, up: false },
+    ])
+
+    let mapChart = null
+    let pieChart = null
+
+    const formatTime = (ts) => {
+      const d = new Date(ts)
+      return d.toLocaleTimeString('en-US', { hour12: false })
+    }
+
+    // Fetch stats
+    const fetchStats = async () => {
+      try {
+        const r = await fetch(apiBase + '/api/stats')
+        const d = await r.json()
+        stats.total_attacks = d.total_attacks
+        Object.assign(stats, d.by_protocol)
+        apiLive.value = true
+
+        // Update honeypot status based on protocol stats
+        honeypots[0].up = (d.by_protocol?.ssh ?? 0) > 0
+        honeypots[1].up = (d.by_protocol?.http ?? 0) > 0
+        honeypots[2].up = (d.by_protocol?.mysql ?? 0) > 0
+        honeypots[3].up = (d.by_protocol?.redis ?? 0) > 0
+      } catch(e) { apiLive.value = false }
+    }
+
+    // Fetch attacks
+    const fetchAttacks = async () => {
+      try {
+        const r = await fetch(apiBase + '/api/attacks?limit=50')
+        const d = await r.json()
+        timeline.value = d.attacks.reverse()
+      } catch(e) {}
+    }
+
+    // Fetch alerts
+    const fetchAlerts = async () => {
+      try {
+        const r = await fetch(apiBase + '/api/alerts?limit=20')
+        const d = await r.json()
+        alerts.value = d.recent || []
+      } catch(e) {}
+    }
+
+    // WebSocket
+    const connectWS = () => {
+      const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const ws = new WebSocket(protocol + '//localhost:8000/ws')
+      ws.onopen = () => { wsConnected.value = true }
+      ws.onclose = () => { wsConnected.value = false; setTimeout(connectWS, 3000) }
+      ws.onerror = () => { wsConnected.value = false }
+      ws.onmessage = (evt) => {
+        const event = JSON.parse(evt.data)
+        timeline.value.unshift(event)
+        if (timeline.value.length > 100) timeline.value.pop()
+
+        // Update stats
+        stats.total_attacks++
+        const p = event.protocol
+        if (p) stats[p] = (stats[p] || 0) + 1
+
+        // Update attack map
+        updateMapPoint(event)
+      }
+    }
+
+    // Attack Map
+    const initMap = () => {
+      mapChart = echarts.init(document.getElementById('map'))
+      fetch('https://unpkg.com/world-json@0.1.1/world.json')
+        .then(r => r.json())
+        .then(geoJson => {
+          echarts.registerMap('world', geoJson)
+          mapChart.setOption({
+            backgroundColor: 'transparent',
+            geo: {
+              map: 'world',
+              roam: true,
+              itemStyle: { areaColor: '#1c2128', borderColor: '#30363d' },
+              emphasis: { itemStyle: { areaColor: '#2d333b' } },
+              zoom: 1.2,
+              center: [20, 20],
+            },
+            series: [{
+              type: 'scatter',
+              coordinateSystem: 'geo',
+              data: [],
+              symbolSize: 8,
+              itemStyle: { color: '#f85149', shadowBlur: 10, shadowColor: '#f85149' },
+            }],
+          })
+        })
+    }
+
+    let mapPoints = {}
+    const updateMapPoint = (event) => {
+      if (!mapChart) return
+      // Simulate geo coordinates for demo
+      const demoCoords = {
+        '127.0.0.1': [116.4, 39.9],
+        '172.21.140.96': [121.5, 31.2],
+      }
+      const ip = event.attacker_ip
+      if (!mapPoints[ip]) {
+        const coords = demoCoords[ip] || [Math.random()*360-180, Math.random()*180-90]
+        mapPoints[ip] = { name: ip, value: [...coords, 1] }
+      } else {
+        mapPoints[ip].value[2]++
+      }
+      mapChart.setOption({
+        series: [{
+          data: Object.values(mapPoints).map(p => ({
+            name: p.name,
+            value: [p.value[0], p.value[1], Math.min(p.value[2], 50)],
+          })),
+          symbolSize: (val) => Math.min(val[2] * 3 + 5, 30),
+        }],
+      })
+    }
+
+    // Pie chart
+    const initPie = () => {
+      pieChart = echarts.init(document.getElementById('pie'))
+      pieChart.setOption({
+        backgroundColor: 'transparent',
+        tooltip: { trigger: 'item' },
+        series: [{
+          type: 'pie',
+          radius: ['40%', '70%'],
+          center: ['50%', '50%'],
+          avoidLabelOverlap: false,
+          label: { show: true, color: '#8b949e', fontSize: 11 },
+          data: [
+            { value: 0, name: 'SSH', itemStyle: { color: '#3fb950' } },
+            { value: 0, name: 'HTTP', itemStyle: { color: '#58a6ff' } },
+            { value: 0, name: 'MySQL', itemStyle: { color: '#d2991d' } },
+            { value: 0, name: 'Redis', itemStyle: { color: '#f778ba' } },
+          ],
+        }],
+      })
+    }
+
+    const updatePie = () => {
+      if (!pieChart) return
+      pieChart.setOption({
+        series: [{
+          data: [
+            { value: stats.ssh || 0, name: 'SSH', itemStyle: { color: '#3fb950' } },
+            { value: stats.http || 0, name: 'HTTP', itemStyle: { color: '#58a6ff' } },
+            { value: stats.mysql || 0, name: 'MySQL', itemStyle: { color: '#d2991d' } },
+            { value: stats.redis || 0, name: 'Redis', itemStyle: { color: '#f778ba' } },
+          ],
+        }],
+      })
+    }
+
+    watch(stats, updatePie, { deep: true })
+
+    onMounted(async () => {
+      await fetchStats()
+      await fetchAttacks()
+      await fetchAlerts()
+      initMap()
+      initPie()
+      connectWS()
+      // Refresh periodically
+      setInterval(fetchStats, 5000)
+      setInterval(fetchAlerts, 10000)
+    })
+
+    return { wsConnected, apiLive, stats, timeline, alerts, honeypots, formatTime }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

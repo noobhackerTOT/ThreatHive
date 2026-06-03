@@ -1,0 +1,54 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: threathive-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: threathive-api
+    ports:
+      - "8000:8000"
+    environment:
+      - THREATHIVE_REDIS_HOST=redis
+      - THREATHIVE_REDIS_PORT=6379
+      - THREATHIVE_DB_PATH=/data/threathive.db
+    volumes:
+      - threathive_data:/data
+      - ./src:/app/src
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: python -m threathive.server
+
+  ssh-honeypot:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: threathive-ssh-hp
+    ports:
+      - "2222:2222"
+    environment:
+      - THREATHIVE_REDIS_HOST=redis
+      - THREATHIVE_REDIS_PORT=6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: python -m threathive.run_honeypot ssh
+
+volumes:
+  redis_data:
+  threathive_data:
